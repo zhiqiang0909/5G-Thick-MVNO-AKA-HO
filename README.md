@@ -1,4 +1,4 @@
-# PGUS+ — scheme code and Tamarin models
+# scheme code and Tamarin models
 
 This repository contains two independent folders:
 
