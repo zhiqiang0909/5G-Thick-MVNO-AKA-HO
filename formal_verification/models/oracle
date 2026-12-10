@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+import re,sys,os
+lemma=sys.argv[1] if len(sys.argv)>1 else ''
+lines=sys.stdin.read().splitlines()
+if os.environ.get('PROPOSED_ORACLE_LOG'):
+ with open(os.environ['PROPOSED_ORACLE_LOG'],'a') as f: f.write('LEMMA '+lemma+'\n'+'\n'.join(lines)+'\nEND\n')
+rank=[]
+for seq,line in enumerate(lines):
+ m=re.match(r'\s*(\d+)\s*:\s*(.*)',line)
+ if not m: continue
+ g=m[2];p=40
+ if 'contradiction' in g.lower(): p=0
+ elif re.search(r'!?KU\(\s*~(?:a|b)\b',g): p=1
+ elif re.search(r'!?KU\(\s*~(?:xu|skcn)\b',g): p=2 if lemma!='source_honest_dh' else 50
+ elif re.search(r'\b(?:CNKey|CNPK|IssuerKey|IssuerPK|UEReg|GReg|RadioId)\(',g): p=3
+ elif re.search(r'\b(?:CNResponse|UEExponent|UEWait\w*|GWait\w*|CNWaitKC|UEReadyKC|UECred|Issued|KCResponse)\(',g): p=4
+ elif re.search(r'!?Valid(?:I|F|H|Ack)\(',g): p=5
+ elif re.search(r'!?KU\(\s*\x27g\x27\^\(',g) and '~a' in g and '~b' in g: p=6
+ elif re.search(r'!?KU\(\s*kdf[12]\(',g): p=8
+ elif 'splitEqs' in g or '~~>' in g: p=10
+ elif re.search(r'!?KU\(\s*~',g): p=50
+ elif '!KU(' in g or '!KU( ' in g: p=60
+ rank.append((p,seq,m[1]))
+for _,_,i in sorted(rank): print(i)

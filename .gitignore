@@ -1,0 +1,11 @@
+# Rust build outputs
+target/
+**/target/
+
+# Benchmark outputs
+demo_output/
+results/
+
+# Python cache
+__pycache__/
+*.pyc

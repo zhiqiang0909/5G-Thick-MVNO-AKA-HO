@@ -1,0 +1,423 @@
+/* Proposed Tamarin V5.
+   Network messages, cryptographic operations, compromise rules, restrictions,
+   and paper property formulas are retained from V4. UE response acceptance
+   is partitioned by signature origin. CNResponse is private provenance state,
+   not a network channel or extra trust in CN. Constructed responses require
+   prior attacker knowledge of signing key / UID / timestamp; UID is arbitrary.
+   Sources lemmas are proof obligations, never restrictions. See MODEL_REVIEW.md.
+   Machine results and exact configuration: results/.
+*/
+theory Proposed_AKA_HO
+begin
+
+builtins: diffie-hellman, hashing, signing, symmetric-encryption
+functions: com_u/2, com_g/2, kdf2/2, kdf1/1, mac/2
+
+restriction Equality:
+  "All x y #i. Eq(x,y)@i ==> x = y"
+
+restriction Single_CN:
+  "All #i #j. InitCN()@i & InitCN()@j ==> #i = #j"
+
+restriction Inequality:
+  "All x y #i. Neq(x,y)@i ==> not (x = y)"
+
+/* Ideal persistent replay cache for accepted X values. No clock or expiry
+   is modeled. This assumes the paper's cache check; it does not prove
+   a concrete cache implementation or timestamp-window replay resistance. */
+restriction CN_X_Once:
+  "All x #i #j. CNProcessedX(x)@i & CNProcessedX(x)@j ==> #i = #j"
+
+rule Init_CN:
+  [ Fr(~skcn), Fr(~skissuer) ]
+  --[ InitCN(), CNKeyCreated(~skcn) ]->
+  [ !CNKey(~skcn), !CNPK(pk(~skcn)),
+    !IssuerKey(~skissuer), !IssuerPK(pk(~skissuer)),
+    Out(<pk(~skcn),pk(~skissuer)>) ]
+
+rule Enroll_UE:
+  [ !CNPK(cpk), Fr(~u), Fr(~pid), Fr(~xu) ]
+  --[ EnrolledUE(~u), UEKeyCreated(~u,~xu) ]->
+  [ !UEReg(~u,~pid,~xu),
+    Out(h(<~pid,'g'^~xu>)) ]
+
+rule Register_GNB:
+  let qg = 'g'^~xg
+      sp = pk(~san)
+      cert = sign(<~g,qg,sp>,~isk)
+  in
+  [ !IssuerKey(~isk), Fr(~g), Fr(~gid), Fr(~xg), Fr(~san) ]
+  --[ EnrolledGNB(~g) ]->
+  [ !GReg(~g,~gid,~xg,~san,cert),
+    !RadioId(~g),
+    Out(<~g,qg,sp,cert>), Out(h(<~gid,qg>)) ]
+
+rule Reveal_UE:
+  [ !UEReg(~u,~pid,~xu) ]
+  --[ Reveal(~u), RevealUEKey(~u) ]->
+  [ Out(<~pid,~xu>) ]
+
+rule Reveal_GNB:
+  [ !GReg(~g,~gid,~xg,~san,cert) ]
+  --[ Reveal(~g), RevealGNBKey(~g) ]->
+  [ Out(<~gid,~xg,~san>) ]
+
+rule Reveal_CN:
+  [ !CNKey(~skcn) ]
+  --[ Reveal('CN'), RevealCNKey('CN') ]->
+  [ Out(~skcn) ]
+
+rule Reveal_HO_Credential:
+  [ !UECred(~u,uid,~ru,c0) ]
+  --[ Reveal(~u), RevealCredential(~u,uid) ]->
+  [ Out(<uid,~ru,c0>) ]
+
+rule Attacker_Prove_I:
+  let x = 'g'^a
+      c0 = com_u(<~pid,'g'^~xu>,ru)
+      pi = ~rho
+  in
+  [ !UEReg(~u,~pid,~xu), In(<~pid,~xu,a,ru,bg,t2>), Fr(~rho) ]
+  --[ ProofMadeI(pi,~u,x,c0,bg,t2),
+       Neq(x,DH_neutral) ]->
+  [ !ValidI(pi,~u,x,c0,bg,t2), Out(pi) ]
+
+rule Attacker_Prove_F:
+  let bg = com_g('g'^~xg,rg)
+      pi = ~rho
+  in
+  [ !GReg(~g,~gid,~xg,~san,cert), In(<~gid,~xg,rg,t,t3>), Fr(~rho) ]
+  --[ ProofMadeF(pi,~g,bg,t,t3) ]->
+  [ !ValidF(pi,~g,bg,t,t3), Out(pi) ]
+
+rule Attacker_Prove_H:
+  let c0 = com_u(<~pid,'g'^~xu>,ru)
+      cu = com_u(~uid,r)
+      pi = ~rho
+  in
+  [ !UEReg(~u,~pid,~xu), !Issued(~u,~uid,c0),
+    In(<~uid,r,~pid,~xu,ru,m1,tu>), Fr(~rho) ]
+  --[ CredentialUsed(~u,~uid,c0),
+       ProofMadeH(pi,~u,~uid,cu,m1,tu) ]->
+  [ !ValidH(pi,~u,~uid,cu,m1,tu), Out(pi) ]
+
+rule Attacker_Prove_ACK:
+  let qg = 'g'^~xg
+      pi = ~rho
+  in
+  [ !GReg(~g,~gid,~xg,~san,cert), In(<~xg,m1,m2>), Fr(~rho) ]
+  --[ ProofMadeAck(pi,~g,qg,m1,m2) ]->
+  [ !ValidAck(pi,~g,qg,m1,m2), Out(pi) ]
+
+rule UE_Select_IA:
+  [ !UEReg(~u,~pid,~xu), !RadioId(~g) ]
+  -->
+  [ UEWaitIA(~u,~pid,~xu,~g) ]
+
+rule GNB_IA_Invite:
+  let qg = 'g'^~xg
+      sp = pk(~san)
+      sc = sign(<~g,qg,~t1>,~san)
+      bg = com_g(qg,~rg)
+      m1 = <~g,qg,sp,cert,~t1,sc,bg,~rg>
+  in
+  [ !GReg(~g,~gid,~xg,~san,cert), Fr(~t1), Fr(~rg) ]
+  --[ IAInvite(~g,bg) ]->
+  [ GWaitIA(~g,bg), Out(<'IA1',m1>) ]
+
+rule UE_IA_Request:
+  let x = 'g'^~a
+      c0 = com_u(<~pid,'g'^~xu>,~ru)
+      pi = ~rho
+      m2 = <x,c0,bg,~t2,pi>
+      t = h(m2)
+  in
+  [ UEWaitIA(~u,~pid,~xu,~g), !IssuerPK(ipk),
+    In(<'IA1',<~g,qg,sp,cert,t1,sc,bg,rg>>),
+    Fr(~a), Fr(~ru), Fr(~t2), Fr(~rho) ]
+  --[ ProofMadeI(pi,~u,x,c0,bg,~t2),
+       Eq(verify(cert,<~g,qg,sp>,ipk),true),
+      Eq(verify(sc,<~g,qg,t1>,sp),true),
+      Eq(bg,com_g(qg,rg)),
+      Running(~u,~g,<'IA_G_UE',t>) ]->
+  [ !ValidI(pi,~u,x,c0,bg,~t2),
+    UEWaitIA4(~u,~g,~a,~ru,c0,t),
+    Out(<'IA2',m2>) ]
+
+rule GNB_IA_Forward:
+  let m2 = <x,c0,bg,t2,~pi>
+      t = h(m2)
+      pf = ~rho
+      m3 = <x,c0,bg,t2,~pi,~t3,pf>
+      d3 = h(m3)
+  in
+  [ GWaitIA(~g,bg),
+    In(<'IA2',m2>), !ValidI(~pi,~u,x,c0,bg,t2),
+    Fr(~t3), Fr(~rho) ]
+  --[ ProofMadeF(pf,~g,bg,t,~t3),
+       ProofCheckedI(~pi,~u,x,c0,bg,t2),
+       Neq(x,DH_neutral),
+      Commit(~g,~u,<'IA_G_UE',t>),
+      Running(~g,~u,<'IA_UE_G',t>),
+      Running(~g,'CN',<'IA_CN_G',d3>) ]->
+  [ !ValidF(pf,~g,bg,t,~t3),
+    GWaitIA4(~g,~u,d3,t), Out(<'IA3',m3>) ]
+
+rule CN_IA_Issue:
+  let m2 = <x,c0,bg,t2,~pi>
+      t = h(m2)
+      m3 = <x,c0,bg,t2,~pi,t3,~pf>
+      d3 = h(m3)
+      y = 'g'^~b
+      z = x^~b
+      k0 = kdf2(z,h(<t,y>))
+      k = kdf1(k0)
+      sid = <t,y>
+      sig = sign(<~uid,c0,t,y,~t4>,~skcn)
+      cc = senc(<~uid,~t4,sig>,k0)
+      alpha = sign(<d3,y,cc>,~skcn)
+  in
+  [ !CNKey(~skcn), In(<'IA3',m3>),
+    !ValidI(~pi,~u,x,c0,bg,t2), !ValidF(~pf,~g,bg,t,t3),
+    Fr(~b), Fr(~uid), Fr(~t4) ]
+  --[ CNProcessedX(x),
+       ProofCheckedF(~pf,~g,bg,t,t3),
+       ProofCheckedI(~pi,~u,x,c0,bg,t2),
+       Neq(x,DH_neutral),
+      Commit('CN',~g,<'IA_CN_G',d3>),
+      Running('CN',~g,<'IA_G_CN',d3,y,cc>),
+      Running('CN',~u,<'IA_UE_CN',sid,k>),
+      IssuedCredential(~u,~uid,c0),
+      CNKeyDerived(~u,~g,sid,k) ]->
+  [ !CNResponse(~uid,c0,t,~b,~t4),
+    !Issued(~u,~uid,c0), Out(<'HOList',h(~uid),c0>),
+    CNWaitKC(~u,~g,sid,k),
+    Out(<'IA4',y,cc,alpha>) ]
+
+rule GNB_IA_Relay:
+  [ GWaitIA4(~g,~u,d3,t), !CNPK(cpk),
+    In(<'IA4',y,cc,alpha>) ]
+  --[ Eq(verify(alpha,<d3,y,cc>,cpk),true),
+      Commit(~g,'CN',<'IA_G_CN',d3,y,cc>),
+      GNBRelayedIA(~g,~u,<t,y>) ]->
+  [ Out(<'IARelay',y,cc>) ]
+
+rule UE_IA_Accept_Issued:
+  let y = 'g'^~b
+      z = y^~a
+      k0 = kdf2(z,h(<t,y>))
+      k = kdf1(k0)
+      sid = <t,y>
+      cc = senc(<~uid,~t4,sig>,k0)
+  in
+  [ UEWaitIA4(~u,~g,~a,~ru,c0,t), !CNPK(cpk),
+    !CNResponse(~uid,c0,t,~b,~t4),
+    In(<'IARelay',y,cc>) ]
+  --[ Neq(y,DH_neutral),
+      Eq(verify(sig,<~uid,c0,t,y,~t4>,cpk),true),
+      Commit(~u,'CN',<'IA_UE_CN',sid,k>),
+      Commit(~u,~g,<'IA_UE_G',t>),
+      Secret(~u,'CN',sid,k),
+      UEDoneIA(~u,~g,sid,k,~uid) ]->
+  [ !UECred(~u,~uid,~ru,c0), UEReadyKC(~u,sid,k) ]
+
+rule UE_IA_Accept_Constructed:
+  let z = y^~a
+      k0 = kdf2(z,h(<t,y>))
+      k = kdf1(k0)
+      sid = <t,y>
+      cc = senc(<uid,t4,sig>,k0)
+  in
+  [ UEWaitIA4(~u,~g,~a,~ru,c0,t), !CNPK(cpk), !CNKey(~skcn),
+    In(<~skcn,uid,t4>),
+    In(<'IARelay',y,cc>) ]
+  --[ Neq(y,DH_neutral),
+      Eq(verify(sig,<uid,c0,t,y,t4>,cpk),true),
+      Commit(~u,'CN',<'IA_UE_CN',sid,k>),
+      Commit(~u,~g,<'IA_UE_G',t>),
+      Secret(~u,'CN',sid,k),
+      UEDoneIA(~u,~g,sid,k,uid) ]->
+  [ !UECred(~u,uid,~ru,c0), UEReadyKC(~u,sid,k) ]
+
+rule UE_IA_KeyConfirmation:
+  let tag = mac(k,~payload)
+  in
+  [ UEReadyKC(~u,sid,k), Fr(~payload) ]
+  --[ Running(~u,'CN',<'IA_CN_UE',sid,k>) ]->
+  [ Out(<'KC',~payload,tag>) ]
+
+rule CN_IA_KeyConfirmation:
+  [ CNWaitKC(~u,~g,sid,k), In(<'KC',payload,tag>) ]
+  --[ Eq(tag,mac(k,payload)),
+      Commit('CN',~u,<'IA_CN_UE',sid,k>),
+      Secret(~u,'CN',sid,k),
+      CNDoneIA(~u,~g,sid,k) ]->
+  [ ]
+
+rule UE_Select_HO:
+  [ !UEReg(~u,~pid,~xu), !UECred(~u,uid,~ru,c0),
+    !RadioId(~g) ]
+  -->
+  [ UEWaitHO(~u,~pid,~xu,uid,~ru,c0,~g) ]
+
+rule GNB_HO_Invite:
+  let qg = 'g'^~xg
+      sp = pk(~san)
+      sc = sign(<~g,qg,~t1>,~san)
+      m1 = <~g,qg,sp,cert,~t1,sc,~ng>
+  in
+  [ !GReg(~g,~gid,~xg,~san,cert), Fr(~t1), Fr(~ng) ]
+  --[ HOInvite(~g,m1) ]->
+  [ GWaitHO(~g,~xg,m1), Out(<'HO1',m1>) ]
+
+rule UE_HO_Request:
+  let m1 = <~g,qg,sp,cert,t1,sc,ng>
+      cu = com_u(~uid,~r)
+      pi = ~rho
+      m2 = <cu,~tu,pi>
+      ctx = h(<m1,m2>)
+  in
+  [ UEWaitHO(~u,~pid,~xu,~uid,~ru,c0,~g), !IssuerPK(ipk),
+    !Issued(~u,~uid,c0),
+    In(<'HO1',m1>), Fr(~r), Fr(~tu), Fr(~rho) ]
+  --[ CredentialUsed(~u,~uid,c0),
+       ProofMadeH(pi,~u,~uid,cu,m1,~tu),
+       Eq(verify(cert,<~g,qg,sp>,ipk),true),
+      Eq(verify(sc,<~g,qg,t1>,sp),true),
+      Running(~u,~g,<'HO_G_UE',ctx>) ]->
+  [ !ValidH(pi,~u,~uid,cu,m1,~tu),
+    UEWaitHO3(~u,~g,qg,~uid,m1,m2),
+    Out(<'HO2',m2>) ]
+
+rule GNB_HO_Acknowledge:
+  let qg = 'g'^~xg
+      m2 = <cu,tu,~pi>
+      ctx = h(<m1,m2>)
+      ack = ~rho
+  in
+  [ GWaitHO(~g,~xg,m1), In(<'HO2',m2>),
+    !ValidH(~pi,~u,~uid,cu,m1,tu), Fr(~rho) ]
+  --[ ProofMadeAck(ack,~g,qg,m1,m2),
+       ProofCheckedH(~pi,~u,~uid,cu,m1,tu),
+       Commit(~g,~u,<'HO_G_UE',ctx>),
+      Running(~g,~u,<'HO_UE_G',ctx>),
+      GNBDoneHO(~g,~u,~uid,ctx) ]->
+  [ !ValidAck(ack,~g,qg,m1,m2), Out(<'HO3',ack>) ]
+
+rule UE_HO_Accept:
+  let ctx = h(<m1,m2>)
+  in
+  [ UEWaitHO3(~u,~g,qg,~uid,m1,m2), In(<'HO3',~ack>),
+    !ValidAck(~ack,~g,qg,m1,m2) ]
+  --[ ProofCheckedAck(~ack,~g,qg,m1,m2),
+       Commit(~u,~g,<'HO_UE_G',ctx>),
+      UEDoneHO(~u,~g,~uid,ctx) ]->
+  [ ]
+
+
+lemma source_ue_longterm [sources]:
+  all-traces
+  "All u xu #c #i.
+     UEKeyCreated(u,xu)@c & KU(xu)@i
+     ==> (Ex #r. RevealUEKey(u)@r & r < i)"
+
+lemma source_cn_longterm [sources]:
+  all-traces
+  "All sk #c #i.
+     CNKeyCreated(sk)@c & KU(sk)@i
+     ==> (Ex #r. RevealCNKey('CN')@r & r < i)"
+
+/* Paper goals only. */
+lemma executable_aka:
+  exists-trace
+  "Ex u g sid k uid #l #i #j.
+     GNBRelayedIA(g,u,sid)@l
+     & UEDoneIA(u,g,sid,k,uid)@i
+     & CNDoneIA(u,g,sid,k)@j & l < i & i < j
+     & not (Ex p #r. Reveal(p)@r)"
+
+lemma executable_ho:
+  exists-trace
+  "Ex u g0 g1 sid k uid ctx #i #j #l #m.
+     UEDoneIA(u,g0,sid,k,uid)@i
+     & CNDoneIA(u,g0,sid,k)@j
+     & GNBDoneHO(g1,u,uid,ctx)@l
+     & UEDoneHO(u,g1,uid,ctx)@m
+     & i < j & j < l & l < m
+     & not (g0 = g1)
+     & not (Ex p #r. Reveal(p)@r)"
+
+lemma auth_ue_cn:
+  all-traces
+  "All u sid k #i.
+     Commit(u,'CN',<'IA_UE_CN',sid,k>)@i
+     ==> (Ex #j. Running('CN',u,<'IA_UE_CN',sid,k>)@j & j < i)
+       | (Ex #r. RevealCNKey('CN')@r & r < i)"
+
+lemma auth_cn_ue:
+  all-traces
+  "All u sid k #i.
+     Commit('CN',u,<'IA_CN_UE',sid,k>)@i
+     ==> (Ex #j. Running(u,'CN',<'IA_CN_UE',sid,k>)@j & j < i)
+       | (Ex #r. RevealUEKey(u)@r & r < i)"
+
+lemma auth_gnb_ue_ia:
+  all-traces
+  "All u g t #i.
+     Commit(g,u,<'IA_G_UE',t>)@i
+     ==> (Ex #j. Running(u,g,<'IA_G_UE',t>)@j & j < i)
+       | (Ex #r. RevealUEKey(u)@r & r < i)"
+
+lemma auth_ue_gnb_ia:
+  all-traces
+  "All u g t #i.
+     Commit(u,g,<'IA_UE_G',t>)@i
+     ==> (Ex #j. Running(g,u,<'IA_UE_G',t>)@j & j < i)
+       | (Ex #r. RevealGNBKey(g)@r & r < i)
+       | (Ex #r. RevealCNKey('CN')@r & r < i)"
+
+lemma auth_cn_gnb:
+  all-traces
+  "All g d3 #i.
+     Commit('CN',g,<'IA_CN_G',d3>)@i
+     ==> (Ex #j. Running(g,'CN',<'IA_CN_G',d3>)@j & j < i)
+       | (Ex #r. RevealGNBKey(g)@r & r < i)"
+
+lemma auth_gnb_cn:
+  all-traces
+  "All g d3 y cc #i.
+     Commit(g,'CN',<'IA_G_CN',d3,y,cc>)@i
+     ==> (Ex #j. Running('CN',g,<'IA_G_CN',d3,y,cc>)@j & j < i)
+       | (Ex #r. RevealCNKey('CN')@r & r < i)"
+
+lemma auth_gnb_ue_ho:
+  all-traces
+  "All u g ctx #i.
+     Commit(g,u,<'HO_G_UE',ctx>)@i
+     ==> (Ex #j. Running(u,g,<'HO_G_UE',ctx>)@j & j < i)
+       | (Ex #r. RevealUEKey(u)@r & r < i)"
+
+lemma auth_ue_gnb_ho:
+  all-traces
+  "All u g ctx #i.
+     Commit(u,g,<'HO_UE_G',ctx>)@i
+     ==> (Ex #j. Running(g,u,<'HO_UE_G',ctx>)@j & j < i)
+       | (Ex #r. RevealGNBKey(g)@r & r < i)"
+
+lemma forward_secrecy [reuse,heuristic=O]:
+  all-traces
+  "All u c sid k #i.
+     Secret(u,c,sid,k)@i
+     ==> (not (Ex #j. K(k)@j))
+       | (Ex #r. RevealUEKey(u)@r & r < i)
+       | (Ex #r. RevealCNKey(c)@r & r < i)"
+
+lemma session_key_secrecy:
+  all-traces
+  "All u c sid k #i.
+     Secret(u,c,sid,k)@i
+     ==> (not (Ex #j. K(k)@j))
+       | (Ex #r. RevealUEKey(u)@r)
+       | (Ex #r. RevealCNKey(c)@r)"
+
+end

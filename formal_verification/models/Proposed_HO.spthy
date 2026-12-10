@@ -1,0 +1,182 @@
+/* Proposed Tamarin V5.
+   Network messages, cryptographic operations, compromise rules, restrictions,
+   and paper property formulas are retained from V4. UE response acceptance
+   is partitioned by signature origin. CNResponse is private provenance state,
+   not a network channel or extra trust in CN. Constructed responses require
+   prior attacker knowledge of signing key / UID / timestamp; UID is arbitrary.
+   Sources lemmas are proof obligations, never restrictions. See MODEL_REVIEW.md.
+   Machine results and exact configuration: results/.
+*/
+theory Proposed_HO
+begin
+
+builtins: diffie-hellman, hashing, signing
+functions: com_u/2
+
+restriction Equality:
+  "All x y #i. Eq(x,y)@i ==> x = y"
+
+restriction Single_CN:
+  "All #i #j. InitCN()@i & InitCN()@j ==> #i = #j"
+
+rule Init_CN:
+  [ Fr(~skcn), Fr(~skissuer) ]
+  --[ InitCN() ]->
+  [ !CNKey(~skcn), !CNPK(pk(~skcn)),
+    !IssuerKey(~skissuer), !IssuerPK(pk(~skissuer)),
+    Out(<pk(~skcn),pk(~skissuer)>) ]
+
+rule Enroll_UE:
+  [ !CNPK(cpk), Fr(~u), Fr(~pid), Fr(~xu) ]
+  --[ EnrolledUE(~u) ]->
+  [ !UEReg(~u,~pid,~xu),
+    Out(h(<~pid,'g'^~xu>)) ]
+
+rule Register_GNB:
+  let qg = 'g'^~xg
+      sp = pk(~san)
+      cert = sign(<~g,qg,sp>,~isk)
+  in
+  [ !IssuerKey(~isk), Fr(~g), Fr(~gid), Fr(~xg), Fr(~san) ]
+  --[ EnrolledGNB(~g) ]->
+  [ !GReg(~g,~gid,~xg,~san,cert),
+    !RadioId(~g),
+    Out(<~g,qg,sp,cert>), Out(h(<~gid,qg>)) ]
+
+rule Reveal_UE:
+  [ !UEReg(~u,~pid,~xu) ]
+  --[ Reveal(~u), RevealUEKey(~u) ]->
+  [ Out(<~pid,~xu>) ]
+
+rule Reveal_GNB:
+  [ !GReg(~g,~gid,~xg,~san,cert) ]
+  --[ Reveal(~g), RevealGNBKey(~g) ]->
+  [ Out(<~gid,~xg,~san>) ]
+
+rule Reveal_CN:
+  [ !CNKey(~skcn) ]
+  --[ Reveal('CN'), RevealCNKey('CN') ]->
+  [ Out(~skcn) ]
+
+rule Reveal_HO_Credential:
+  [ !UECred(~u,uid,~ru,c0) ]
+  --[ Reveal(~u), RevealCredential(~u,uid) ]->
+  [ Out(<uid,~ru,c0>) ]
+
+rule Issue_HO_Honest:
+  let c0 = com_u(<~pid,'g'^~xu>,~ru)
+  in
+  [ !UEReg(~u,~pid,~xu), Fr(~ru), Fr(~uid) ]
+  --[ IssuedCredential(~u,~uid,c0) ]->
+  [ !Issued(~u,~uid,c0), !UECred(~u,~uid,~ru,c0),
+    Out(<'HOList',h(~uid),c0>) ]
+
+rule Attacker_Obtain_HO_Credential:
+  let c0 = com_u(<~pid,'g'^~xu>,ru)
+  in
+  [ !UEReg(~u,~pid,~xu), In(<~pid,~xu,ru>), Fr(~uid) ]
+  --[ IssuedCredential(~u,~uid,c0) ]->
+  [ !Issued(~u,~uid,c0), Out(<'HOList',h(~uid),c0>), Out(~uid) ]
+
+rule Attacker_Prove_H:
+  let c0 = com_u(<~pid,'g'^~xu>,ru)
+      cu = com_u(~uid,r)
+      pi = ~rho
+  in
+  [ !UEReg(~u,~pid,~xu), !Issued(~u,~uid,c0),
+    In(<~uid,r,~pid,~xu,ru,m1,tu>), Fr(~rho) ]
+  --[ CredentialUsed(~u,~uid,c0),
+       ProofMadeH(pi,~u,~uid,cu,m1,tu) ]->
+  [ !ValidH(pi,~u,~uid,cu,m1,tu), Out(pi) ]
+
+rule Attacker_Prove_ACK:
+  let qg = 'g'^~xg
+      pi = ~rho
+  in
+  [ !GReg(~g,~gid,~xg,~san,cert), In(<~xg,m1,m2>), Fr(~rho) ]
+  --[ ProofMadeAck(pi,~g,qg,m1,m2) ]->
+  [ !ValidAck(pi,~g,qg,m1,m2), Out(pi) ]
+
+rule UE_Select_HO:
+  [ !UEReg(~u,~pid,~xu), !UECred(~u,uid,~ru,c0),
+    !RadioId(~g) ]
+  -->
+  [ UEWaitHO(~u,~pid,~xu,uid,~ru,c0,~g) ]
+
+rule GNB_HO_Invite:
+  let qg = 'g'^~xg
+      sp = pk(~san)
+      sc = sign(<~g,qg,~t1>,~san)
+      m1 = <~g,qg,sp,cert,~t1,sc,~ng>
+  in
+  [ !GReg(~g,~gid,~xg,~san,cert), Fr(~t1), Fr(~ng) ]
+  --[ HOInvite(~g,m1) ]->
+  [ GWaitHO(~g,~xg,m1), Out(<'HO1',m1>) ]
+
+rule UE_HO_Request:
+  let m1 = <~g,qg,sp,cert,t1,sc,ng>
+      cu = com_u(~uid,~r)
+      pi = ~rho
+      m2 = <cu,~tu,pi>
+      ctx = h(<m1,m2>)
+  in
+  [ UEWaitHO(~u,~pid,~xu,~uid,~ru,c0,~g), !IssuerPK(ipk),
+    !Issued(~u,~uid,c0),
+    In(<'HO1',m1>), Fr(~r), Fr(~tu), Fr(~rho) ]
+  --[ CredentialUsed(~u,~uid,c0),
+       ProofMadeH(pi,~u,~uid,cu,m1,~tu),
+       Eq(verify(cert,<~g,qg,sp>,ipk),true),
+      Eq(verify(sc,<~g,qg,t1>,sp),true),
+      Running(~u,~g,<'HO_G_UE',ctx>) ]->
+  [ !ValidH(pi,~u,~uid,cu,m1,~tu),
+    UEWaitHO3(~u,~g,qg,~uid,m1,m2),
+    Out(<'HO2',m2>) ]
+
+rule GNB_HO_Acknowledge:
+  let qg = 'g'^~xg
+      m2 = <cu,tu,~pi>
+      ctx = h(<m1,m2>)
+      ack = ~rho
+  in
+  [ GWaitHO(~g,~xg,m1), In(<'HO2',m2>),
+    !ValidH(~pi,~u,~uid,cu,m1,tu), Fr(~rho) ]
+  --[ ProofMadeAck(ack,~g,qg,m1,m2),
+       ProofCheckedH(~pi,~u,~uid,cu,m1,tu),
+       Commit(~g,~u,<'HO_G_UE',ctx>),
+      Running(~g,~u,<'HO_UE_G',ctx>),
+      GNBDoneHO(~g,~u,~uid,ctx) ]->
+  [ !ValidAck(ack,~g,qg,m1,m2), Out(<'HO3',ack>) ]
+
+rule UE_HO_Accept:
+  let ctx = h(<m1,m2>)
+  in
+  [ UEWaitHO3(~u,~g,qg,~uid,m1,m2), In(<'HO3',~ack>),
+    !ValidAck(~ack,~g,qg,m1,m2) ]
+  --[ ProofCheckedAck(~ack,~g,qg,m1,m2),
+       Commit(~u,~g,<'HO_UE_G',ctx>),
+      UEDoneHO(~u,~g,~uid,ctx) ]->
+  [ ]
+
+
+/* Paper goals only. */
+lemma executable_ho_local:
+  exists-trace
+  "Ex u g uid ctx #i #j.
+     GNBDoneHO(g,u,uid,ctx)@i & UEDoneHO(u,g,uid,ctx)@j
+     & i < j & not (Ex p #r. Reveal(p)@r)"
+
+lemma auth_gnb_ue_ho:
+  all-traces
+  "All u g ctx #i.
+     Commit(g,u,<'HO_G_UE',ctx>)@i
+     ==> (Ex #j. Running(u,g,<'HO_G_UE',ctx>)@j & j < i)
+       | (Ex #r. RevealUEKey(u)@r & r < i)"
+
+lemma auth_ue_gnb_ho:
+  all-traces
+  "All u g ctx #i.
+     Commit(u,g,<'HO_UE_G',ctx>)@i
+     ==> (Ex #j. Running(g,u,<'HO_UE_G',ctx>)@j & j < i)
+       | (Ex #r. RevealGNBKey(g)@r & r < i)"
+
+end

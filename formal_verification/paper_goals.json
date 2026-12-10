@@ -1,0 +1,41 @@
+{
+  "aka": {
+    "file": "Proposed_AKA.spthy",
+    "paper_goals": [
+      "executable_aka",
+      "session_key_secrecy",
+      "forward_secrecy",
+      "auth_ue_cn",
+      "auth_cn_ue",
+      "auth_gnb_ue_ia",
+      "auth_ue_gnb_ia",
+      "auth_cn_gnb",
+      "auth_gnb_cn"
+    ]
+  },
+  "ho": {
+    "file": "Proposed_HO.spthy",
+    "paper_goals": [
+      "executable_ho_local",
+      "auth_gnb_ue_ho",
+      "auth_ue_gnb_ho"
+    ]
+  },
+  "joint": {
+    "file": "Proposed_AKA_HO.spthy",
+    "paper_goals": [
+      "executable_aka",
+      "executable_ho",
+      "session_key_secrecy",
+      "forward_secrecy",
+      "auth_ue_cn",
+      "auth_cn_ue",
+      "auth_gnb_ue_ia",
+      "auth_ue_gnb_ia",
+      "auth_cn_gnb",
+      "auth_gnb_cn",
+      "auth_gnb_ue_ho",
+      "auth_ue_gnb_ho"
+    ]
+  }
+}

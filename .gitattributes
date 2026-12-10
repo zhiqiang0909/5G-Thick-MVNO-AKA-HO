@@ -1,0 +1,12 @@
+# Keep shell scripts, sources, and models as LF on every platform.
+* text=auto
+
+*.sh      text eol=lf
+*.py      text eol=lf
+*.spthy   text eol=lf
+*.rs      text eol=lf
+*.toml    text eol=lf
+*.md      text eol=lf
+*.json    text eol=lf
+Cargo.lock text eol=lf
+oracle    text eol=lf
