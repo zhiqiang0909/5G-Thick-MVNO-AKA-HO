@@ -1,4 +1,4 @@
-# scheme code and Tamarin models
+# Scheme code and Tamarin models
 
 This repository contains two independent folders:
 
